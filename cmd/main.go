@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -20,13 +21,17 @@ func main() {
 	name := flag.String("name", "Anonymous", "Display name advertised and used as message sender")
 	flag.Parse()
 
+	*name = strings.TrimSpace(*name)
+	if *name == "" {
+		*name = "Anonymous"
+	}
 	handler := chat.NewHandler(*name)
 
 	var hub *bluetooth.Hub
 	var err error
 	hub, err = bluetooth.NewHub(*name, func(peerKey string, payload []byte) {
 		if err := handler.HandlePayload(peerKey, payload); err != nil {
-			fmt.Fprintf(os.Stderr, "invalid message from %s: %v\n", peerKey, err)
+			fmt.Fprintf(os.Stderr, "invalid message from %q: %v\n", peerKey, err)
 		}
 	}, func(peerKey string, connected bool) {
 		if connected {
@@ -75,6 +80,7 @@ func main() {
 		}
 	}()
 
+	defer hub.StopScan()
 	go func() {
 		<-ctx.Done()
 		_ = hub.StopScan()
@@ -82,7 +88,11 @@ func main() {
 	}()
 
 	for {
+		refreshPrompt()
 		cmd, err := console.ReadCommand()
+		if err == io.EOF {
+			return
+		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "read command: %v\n", err)
 			return
@@ -103,25 +113,16 @@ func main() {
 				break
 			}
 			console.PrintInfo("Scanning for chat peers (10s)...")
-			go func() {
-				time.Sleep(10 * time.Second)
-				_ = hub.StopScan()
-				peers := hub.DiscoveredPeers()
-				promptMu.Lock()
-				list := make([]struct {
-					Name    string
-					Address string
-					RSSI    int16
-				}, len(peers))
-				for i, p := range peers {
-					list[i].Name = p.Name
-					list[i].Address = p.Address
-					list[i].RSSI = p.RSSI
-				}
-				console.PrintDiscovered(list)
-				promptMu.Unlock()
-				refreshPrompt()
-			}()
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(10 * time.Second):
+			}
+			if err := hub.StopScan(); err != nil {
+				console.PrintError(err)
+				break
+			}
+			console.PrintDiscovered(peerList(hub.DiscoveredPeers()))
 		case "connect":
 			if len(cmd.Args) < 1 {
 				console.PrintError(fmt.Errorf("usage: connect <peer>"))
@@ -155,17 +156,7 @@ func main() {
 			discovered := hub.DiscoveredPeers()
 			if len(discovered) > 0 {
 				console.PrintInfo("Discovered (last scan):")
-				list := make([]struct {
-					Name    string
-					Address string
-					RSSI    int16
-				}, len(discovered))
-				for i, p := range discovered {
-					list[i].Name = p.Name
-					list[i].Address = p.Address
-					list[i].RSSI = p.RSSI
-				}
-				console.PrintDiscovered(list)
+				console.PrintDiscovered(peerList(discovered))
 			}
 			console.PrintPeers(handler.ConnectedPeers())
 		case "send":
@@ -177,10 +168,28 @@ func main() {
 			if err := handler.BroadcastText(text); err != nil {
 				console.PrintError(err)
 			} else {
-				console.PrintInfo("Message sent.")
+				console.PrintInfo("You  ·  " + text)
 			}
 		default:
 			console.PrintError(fmt.Errorf("unknown command %q (try help)", cmd.Name))
 		}
 	}
+}
+
+func peerList(peers []bluetooth.DiscoveredPeer) []struct {
+	Name    string
+	Address string
+	RSSI    int16
+} {
+	list := make([]struct {
+		Name    string
+		Address string
+		RSSI    int16
+	}, len(peers))
+	for i, p := range peers {
+		list[i].Name = p.Name
+		list[i].Address = p.Address
+		list[i].RSSI = p.RSSI
+	}
+	return list
 }

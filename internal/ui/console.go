@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
+	"unicode"
 )
 
 // Command is a parsed interactive CLI instruction.
@@ -32,14 +34,13 @@ func NewConsole(name string) *Console {
 
 // PrintStartupBanner shows welcome text and command hints.
 func (c *Console) PrintStartupBanner() {
-	fmt.Fprintf(c.out, "Bluetooth Chat — %s\n", c.name)
+	fmt.Fprintf(c.out, "╭─  B L U E T O O T H    /    %s\n╰─  scan  →  connect <peer>  →  send <text>\n", clean(c.name))
 	fmt.Fprintln(c.out, "Type help for commands.")
-	c.printPrompt()
 }
 
 // printPrompt writes the input prompt.
 func (c *Console) printPrompt() {
-	fmt.Fprint(c.out, "> ")
+	fmt.Fprint(c.out, "› ")
 }
 
 // ReadCommand blocks until the user submits a line and parses it into a command.
@@ -56,6 +57,9 @@ func (c *Console) ReadCommand() (Command, error) {
 	cmd := Command{Name: strings.ToLower(fields[0])}
 	if len(fields) > 1 {
 		cmd.Args = fields[1:]
+		if cmd.Name == "send" {
+			cmd.Args = []string{strings.TrimSpace(line[len(fields[0]):])}
+		}
 	}
 	return cmd, nil
 }
@@ -84,7 +88,7 @@ func (c *Console) PrintDiscovered(peers []struct {
 	}
 	fmt.Fprintln(c.out, "Discovered peers:")
 	for _, p := range peers {
-		fmt.Fprintf(c.out, "  %s  (%s)  RSSI %d\n", p.Name, p.Address, p.RSSI)
+		fmt.Fprintf(c.out, "  %s  (%s)  %d dBm\n", clean(p.Name), clean(p.Address), p.RSSI)
 	}
 }
 
@@ -96,26 +100,38 @@ func (c *Console) PrintPeers(peers []string) {
 	}
 	fmt.Fprintln(c.out, "Connected peers:")
 	for _, p := range peers {
-		fmt.Fprintf(c.out, "  %s\n", p)
+		fmt.Fprintf(c.out, "  ● %s\n", clean(p))
 	}
 }
 
 // PrintMessage formats an inbound chat line for the terminal.
 func (c *Console) PrintMessage(peer, sender, text, timestamp string) {
-	fmt.Fprintf(c.out, "[%s] %s (%s): %s\n", timestamp, sender, peer, text)
+	if t, err := time.Parse(time.RFC3339, timestamp); err == nil {
+		timestamp = t.Local().Format("15:04")
+	}
+	fmt.Fprintf(c.out, "\n  %s  %s  ·  %s\n  │ %s\n", clean(timestamp), clean(sender), clean(peer), clean(text))
 }
 
 // PrintInfo writes an informational line.
 func (c *Console) PrintInfo(msg string) {
-	fmt.Fprintln(c.out, msg)
+	fmt.Fprintln(c.out, "  ✓", clean(msg))
 }
 
 // PrintError writes an error line.
 func (c *Console) PrintError(err error) {
-	fmt.Fprintf(c.out, "error: %v\n", err)
+	fmt.Fprintf(c.out, "  ! %s\n", clean(err.Error()))
 }
 
 // PromptReady reprints the input prompt after background output.
 func (c *Console) PromptReady() {
 	c.printPrompt()
+}
+
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
 }

@@ -16,6 +16,7 @@ type CentralLink struct {
 	device bt.Device
 	rx     bt.DeviceCharacteristic
 	tx     bt.DeviceCharacteristic
+	rxMu   sync.Mutex
 	framer FrameEncoder
 }
 
@@ -53,11 +54,10 @@ func NewConnectionManager(adapter *bt.Adapter, onMessage OnMessageFunc) *Connect
 
 // Connect establishes a central connection to a discovered peer and sets up notifications.
 func (m *ConnectionManager) Connect(peer DiscoveredPeer) (string, error) {
-	addr, err := parseAddress(peer.Address)
-	if err != nil {
-		return "", err
+	if _, ok := m.GetCentral(peer.Address); ok {
+		return "", fmt.Errorf("already connected to %s", peer.Address)
 	}
-
+	addr := peer.address
 	device, err := m.adapter.Connect(addr, bt.ConnectionParams{})
 	if err != nil {
 		return "", fmt.Errorf("connect: %w", err)
@@ -68,6 +68,10 @@ func (m *ConnectionManager) Connect(peer DiscoveredPeer) (string, error) {
 		_ = device.Disconnect()
 		return "", fmt.Errorf("discover services: %w", err)
 	}
+	if len(services) < 1 {
+		_ = device.Disconnect()
+		return "", fmt.Errorf("chat service unavailable")
+	}
 	service := services[0]
 
 	chars, err := service.DiscoverCharacteristics([]bt.UUID{ChatRXUUID, ChatTXUUID})
@@ -76,7 +80,11 @@ func (m *ConnectionManager) Connect(peer DiscoveredPeer) (string, error) {
 		return "", fmt.Errorf("discover characteristics: %w", err)
 	}
 
-	key := peerKey(peer)
+	if len(chars) != 2 {
+		_ = device.Disconnect()
+		return "", fmt.Errorf("missing chat characteristics")
+	}
+	key := peer.Address
 	link := &CentralLink{
 		key:    key,
 		device: device,
@@ -85,6 +93,8 @@ func (m *ConnectionManager) Connect(peer DiscoveredPeer) (string, error) {
 	}
 
 	err = link.tx.EnableNotifications(func(buf []byte) {
+		link.rxMu.Lock()
+		defer link.rxMu.Unlock()
 		m.handleRX(key, &link.framer, buf)
 	})
 	if err != nil {
@@ -156,6 +166,7 @@ func (m *ConnectionManager) RegisterInbound(device bt.Device) string {
 // UnregisterInbound clears the inbound peripheral peer.
 func (m *ConnectionManager) UnregisterInbound(key string) {
 	m.mu.Lock()
+	delete(m.central, key)
 	if m.inboundKey == key {
 		m.inboundKey = ""
 		m.inboundReady = false
@@ -178,17 +189,4 @@ func (m *ConnectionManager) handleRX(peerKey string, framer *FrameEncoder, buf [
 // HandlePeripheralRX processes writes to the peripheral RX characteristic.
 func (m *ConnectionManager) HandlePeripheralRX(peerKey string, framer *FrameEncoder, value []byte) {
 	m.handleRX(peerKey, framer, value)
-}
-
-func peerKey(peer DiscoveredPeer) string {
-	if peer.Name != "" && peer.Name != peer.Address {
-		return peer.Name
-	}
-	return peer.Address
-}
-
-func parseAddress(s string) (bt.Address, error) {
-	var addr bt.Address
-	addr.Set(s)
-	return addr, nil
 }

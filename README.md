@@ -64,7 +64,7 @@ Example session on two Linux machines:
 Scanning for chat peers (10s)...
 ...
 > connect Bob
-Connected to Bob as "Bob"
+Connected to Bob as "<device address>"
 > send Hello from Alice
 ```
 
@@ -83,7 +83,7 @@ Connected to Bob as "Bob"
 |---------|-------------|
 | `scan` | Scan ~10 seconds for chat peers |
 | `connect <peer>` | Connect by advertised name or address |
-| `disconnect <peer>` | Close a connection |
+| `disconnect <address>` | Close a connection |
 | `peers` | Show discovered (last scan) and connected peers |
 | `send <message>` | Send text to all connected peers |
 | `help` | Show help |
@@ -98,3 +98,16 @@ Connected to Bob as "Bob"
 ## License
 
 MIT (see repository license if present).
+
+## Terminal guide
+
+The scan takes ten seconds. Results are sorted by signal strength. Connect
+using a name or address, then use the address shown by `peers` to disconnect
+an outbound link. For an inbound link, disconnect on the initiating device.
+One peripheral peer is tracked at a time. Keep sensitive data off this
+unencrypted channel.
+
+Run `go test -race ./...` without a radio to exercise scan cancellation,
+frame splitting, broadcast delivery and console output. To check hardware,
+start two instances on separate devices, connect from just one, exchange
+messages both ways and repeat the scan after disconnecting.

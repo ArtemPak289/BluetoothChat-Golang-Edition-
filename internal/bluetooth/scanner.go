@@ -1,14 +1,18 @@
 package bluetooth
 
 import (
+	"errors"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	bt "tinygo.org/x/bluetooth"
 )
 
 // DiscoveredPeer is a BLE device seen during scanning.
 type DiscoveredPeer struct {
+	address bt.Address
 	Address string
 	Name    string
 	RSSI    int16
@@ -16,12 +20,16 @@ type DiscoveredPeer struct {
 
 // Scanner discovers nearby devices advertising the chat service.
 type Scanner struct {
-	adapter *bt.Adapter
+	adapter interface {
+		Scan(func(*bt.Adapter, bt.ScanResult)) error
+		StopScan() error
+	}
+	lifecycle sync.Mutex
+	scanErr   error
 
 	mu    sync.RWMutex
 	peers map[string]DiscoveredPeer
 
-	stop chan struct{}
 	done chan struct{}
 }
 
@@ -30,20 +38,17 @@ func NewScanner(adapter *bt.Adapter) *Scanner {
 	return &Scanner{
 		adapter: adapter,
 		peers:   make(map[string]DiscoveredPeer),
-		stop:    make(chan struct{}),
-		done:    make(chan struct{}),
 	}
 }
 
 // Start runs scanning in a background goroutine until Stop is called.
 func (s *Scanner) Start() error {
-	select {
-	case <-s.done:
-		s.stop = make(chan struct{})
-		s.done = make(chan struct{})
-	default:
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
+	if s.done != nil {
+		return errors.New("scan already active")
 	}
-
+	s.done = make(chan struct{})
 	s.mu.Lock()
 	s.peers = make(map[string]DiscoveredPeer)
 	s.mu.Unlock()
@@ -55,7 +60,7 @@ func (s *Scanner) Start() error {
 func (s *Scanner) run() {
 	defer close(s.done)
 
-	err := s.adapter.Scan(func(_ *bt.Adapter, result bt.ScanResult) {
+	s.scanErr = s.adapter.Scan(func(_ *bt.Adapter, result bt.ScanResult) {
 		if !result.HasServiceUUID(ChatServiceUUID) {
 			return
 		}
@@ -66,6 +71,7 @@ func (s *Scanner) run() {
 		}
 		peer := DiscoveredPeer{
 			Address: addr,
+			address: result.Address,
 			Name:    name,
 			RSSI:    result.RSSI,
 		}
@@ -73,24 +79,32 @@ func (s *Scanner) run() {
 		s.peers[addr] = peer
 		s.mu.Unlock()
 	})
-	if err != nil {
-		return
-	}
-
-	<-s.stop
-	_ = s.adapter.StopScan()
 }
 
-// Stop ends an active scan. It is safe to call when scanning is not active.
+// Stop interrupts the blocking Scan call before waiting for its goroutine.
+// A stop may arrive while the platform adapter is still starting up.
 func (s *Scanner) Stop() error {
-	select {
-	case <-s.done:
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
+	if s.done == nil {
 		return nil
-	default:
 	}
-	close(s.stop)
-	<-s.done
-	return nil
+	timeout := time.NewTimer(2 * time.Second)
+	defer timeout.Stop()
+	var stopped bool
+	for {
+		select {
+		case <-s.done:
+			s.done = nil
+			return s.scanErr
+		case <-timeout.C:
+			return errors.New("Bluetooth adapter did not stop scanning")
+		case <-time.After(20 * time.Millisecond):
+			if !stopped {
+				stopped = s.adapter.StopScan() == nil
+			}
+		}
+	}
 }
 
 // List returns a snapshot of discovered peers.
@@ -101,6 +115,7 @@ func (s *Scanner) List() []DiscoveredPeer {
 	for _, p := range s.peers {
 		out = append(out, p)
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].RSSI > out[j].RSSI })
 	return out
 }
 

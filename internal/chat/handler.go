@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"sort"
 	"sync"
 )
 
@@ -56,6 +57,7 @@ func (h *Handler) ConnectedPeers() []string {
 	for k := range h.peers {
 		out = append(out, k)
 	}
+	sort.Strings(out)
 	return out
 }
 
@@ -78,22 +80,32 @@ func (h *Handler) SendText(peerKey, text string) error {
 // BroadcastText sends the same message to every connected peer.
 func (h *Handler) BroadcastText(text string) error {
 	h.mu.RLock()
-	keys := make([]string, 0, len(h.peers))
-	for k := range h.peers {
-		keys = append(keys, k)
+	peers := make(map[string]Transport, len(h.peers))
+	for k, p := range h.peers {
+		peers[k] = p
 	}
 	h.mu.RUnlock()
-
-	var firstErr error
-	for _, k := range keys {
-		if err := h.SendText(k, text); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	if len(keys) == 0 {
+	if len(peers) == 0 {
 		return fmt.Errorf("no connected peers")
 	}
-	return firstErr
+	data, err := NewMessage(h.sender, text).Encode()
+	if err != nil {
+		return err
+	}
+	var failed int
+	var first error
+	for _, p := range peers {
+		if err := p.Send(data); err != nil {
+			failed++
+			if first == nil {
+				first = err
+			}
+		}
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d of %d deliveries failed: %w", failed, len(peers), first)
+	}
+	return nil
 }
 
 // HandlePayload decodes an inbound payload and pushes it to the incoming channel.

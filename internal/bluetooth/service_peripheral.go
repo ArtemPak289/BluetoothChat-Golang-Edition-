@@ -47,8 +47,8 @@ func (s *ChatService) Register() error {
 					if key == "" {
 						key = "inbound"
 					}
-					s.mu.Unlock()
 					frames, err := s.framer.Append(value)
+					s.mu.Unlock()
 					if err != nil {
 						return
 					}
@@ -69,6 +69,8 @@ func (s *ChatService) Register() error {
 	if err != nil {
 		return fmt.Errorf("add service: %w", err)
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.rxChar = &rxChar
 	s.txChar = &txChar
 	return nil
@@ -94,7 +96,10 @@ func (s *ChatService) ClearPeerKey(key string) {
 
 // Send notifies connected centrals with a framed payload.
 func (s *ChatService) Send(data []byte) error {
-	if s.txChar == nil {
+	s.mu.Lock()
+	tx := s.txChar
+	s.mu.Unlock()
+	if tx == nil {
 		return fmt.Errorf("gatt service not registered")
 	}
 	frame, err := EncodeFrame(data)
@@ -102,7 +107,7 @@ func (s *ChatService) Send(data []byte) error {
 		return err
 	}
 	return WriteChunks(frame, 20, func(part []byte) error {
-		_, err := s.txChar.Write(part)
+		_, err := tx.Write(part)
 		return err
 	})
 }

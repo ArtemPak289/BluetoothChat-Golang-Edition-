@@ -82,7 +82,9 @@ func (h *Hub) DiscoveredPeers() []DiscoveredPeer {
 
 // Connect dials a discovered peer as a GATT central.
 func (h *Hub) Connect(peer string) (string, error) {
-	_ = h.scanner.Stop()
+	if err := h.scanner.Stop(); err != nil {
+		return "", err
+	}
 	found, ok := h.scanner.Find(peer)
 	if !ok {
 		return "", fmt.Errorf("peer %q not found; run scan first", peer)
@@ -92,12 +94,10 @@ func (h *Hub) Connect(peer string) (string, error) {
 
 // Disconnect closes a connection by peer key.
 func (h *Hub) Disconnect(peer string) error {
-	if err := h.conns.Disconnect(peer); err == nil {
-		return nil
+	if _, ok := h.conns.GetCentral(peer); ok {
+		return h.conns.Disconnect(peer)
 	}
-	h.conns.UnregisterInbound(peer)
-	h.service.ClearPeerKey(peer)
-	return nil
+	return fmt.Errorf("no outbound link to %q; use the address shown by peers", peer)
 }
 
 // ConnectedPeers lists active peer keys.
